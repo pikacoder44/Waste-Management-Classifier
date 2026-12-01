@@ -1,3 +1,5 @@
+import os
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -6,6 +8,8 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from app.api.routes import auth_routes
 from app.api.routes import classification_routes
 from app.api.routes import admin_routes
+
+load_dotenv()
 
 app = FastAPI(
     title="Waste Classifier API",
@@ -67,17 +71,33 @@ async def validation_exception_handler(request, exc: RequestValidationError):
     )
 
 
+DEFAULT_ALLOWED_HOSTS = [
+    "localhost",
+    "127.0.0.1",
+    "*.localhost",
+    "localhost:8000",
+    "127.0.0.1:8000",
+    "waste-management-classifier-production.up.railway.app",
+    "*.up.railway.app",
+]
+
+
+def _get_allowed_hosts() -> list[str]:
+    """Combine default hosts with comma-separated entries from ALLOWED_HOSTS."""
+    hosts = list(DEFAULT_ALLOWED_HOSTS)
+    raw_hosts = os.getenv("ALLOWED_HOSTS", "")
+    for entry in raw_hosts.split(","):
+        host = entry.strip()
+        if not host or host == "*":
+            continue
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
 app.add_middleware(
     TrustedHostMiddleware,
-    allowed_hosts=[
-        "localhost",
-        "127.0.0.1",
-        "*.localhost",
-        "localhost:8000",
-        "127.0.0.1:8000",
-        "waste-management-classifier-production.up.railway.app",
-        "*.up.railway.app",
-    ],
+    allowed_hosts=_get_allowed_hosts(),
 )
 
 app.add_middleware(

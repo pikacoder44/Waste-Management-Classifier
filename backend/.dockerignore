@@ -1,0 +1,50 @@
+# Environment and secrets
+.env
+.env.*
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+venv.bak/
+env.bak/
+
+# Python caches and build artifacts
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Git and editor metadata
+.git/
+.gitignore
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS and log files
+.DS_Store
+Thumbs.db
+*.log
+*.bak
+
+# Local datasets, test uploads, dumps, and generated results not needed in image
+dataset/
+uploads/
+db_dump/
+evaluation_results/
+docs/
+
+# Docker build files
+Dockerfile
+.dockerignore
