@@ -5,6 +5,8 @@ from urllib.request import Request, urlopen
 
 import cloudinary.uploader
 
+from app.core.config import validate_cloudinary_config
+
 
 def normalize_cloudinary_folder_name(value: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", value.strip())
@@ -17,6 +19,7 @@ def upload_image_bytes(
     public_id: str | None = None,
     filename: str | None = None,
 ) -> dict:
+    validate_cloudinary_config()
     image_stream = io.BytesIO(image_bytes)
     if filename:
         image_stream.name = filename
@@ -71,6 +74,7 @@ def delete_cloudinary_image(asset_reference: str | None) -> bool:
     if not public_id:
         return False
 
+    validate_cloudinary_config()
     result = cloudinary.uploader.destroy(
         public_id,
         resource_type="image",

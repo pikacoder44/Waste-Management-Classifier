@@ -6,7 +6,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from app.database.collections import dataset_collection
+from app.database.collections import dataset_collection, require_collection
 from app.services.cloudinary_image_service import download_image_bytes
 
 ALLOWED_LABELS = ["cardboard", "paper", "metal", "glass", "plastic", "trash"]
@@ -32,8 +32,9 @@ def _parse_dataset_file_paths(file_path_value: str | list) -> list[dict]:
 
 def _collect_cloudinary_images() -> dict[str, list[dict]]:
     all_images = {label: [] for label in ALLOWED_LABELS}
+    datasets = require_collection(dataset_collection)
 
-    for dataset in dataset_collection.find():
+    for dataset in datasets.find():
         for item in _parse_dataset_file_paths(dataset.get("filePath", [])):
             label = item.get("label")
             file_url = item.get("filePath")
@@ -46,7 +47,8 @@ def _collect_cloudinary_images() -> dict[str, list[dict]]:
 def get_source_image_count():
     # Count all dataset images stored in MongoDB.
     total = 0
-    for dataset in dataset_collection.find({}, {"imageCount": 1}):
+    datasets = require_collection(dataset_collection)
+    for dataset in datasets.find({}, {"imageCount": 1}):
         try:
             total += int(dataset.get("imageCount", 0))
         except Exception:

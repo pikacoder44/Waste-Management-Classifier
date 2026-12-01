@@ -3,16 +3,22 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from jwt import encode, decode
+from pymongo.errors import PyMongoError
 from typing import Optional, Any
-from app.database.collections import user_collection
+from app.database.collections import require_collection, user_collection
 from app.models.user import User
-from app.core.config import SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
+from app.core.config import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    ALGORITHM,
+    get_secret_key,
+)
 
 router = APIRouter()
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     # Create a JWT access token
+    secret_key = get_secret_key()
     to_encode = data.copy()
     if expires_delta:
         expire = datetime.now() + expires_delta
@@ -20,14 +26,15 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
         expire = datetime.now() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
 
     to_encode.update({"exp": int(expire.timestamp())})
-    encoded_jwt = encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    encoded_jwt = encode(to_encode, secret_key, algorithm=ALGORITHM)
     return encoded_jwt
 
 
 def get_user_id_from_token(token: str) -> Optional[str]:
     # Extract and validate user_id from JWT token
     try:
-        payload: dict[str, Any] = decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        secret_key = get_secret_key()
+        payload: dict[str, Any] = decode(token, secret_key, algorithms=[ALGORITHM])
         user_id = payload.get("user_id")
         return user_id if isinstance(user_id, str) else None
     except Exception as e:
@@ -49,9 +56,13 @@ def _login_user_helper(username: str, password: str, role: str):
 
     # Convert username to lowercase for consistency
     username = username.lower().strip()
+    users = require_collection(user_collection)
     # Look up user in the database
     try:
-        existing_user = user_collection.find_one({"username": username, "role": role})
+        existing_user = users.find_one({"username": username, "role": role})
+    except PyMongoError as e:
+        print(f"Database unavailable during {role} lookup: {e}")
+        raise HTTPException(status_code=503, detail="Database connection unavailable")
     except Exception as e:
         print(f"Database error during {role} lookup: {e}")
         raise HTTPException(status_code=500, detail="Internal Server Error")
@@ -93,9 +104,13 @@ def registerUser(user: User):
 
     # Convert username to lowercase for consistency
     username = user.username.lower().strip()
+    users = require_collection(user_collection)
     # Check if user already exists in database
     try:
-        existing_user = user_collection.find_one({"username": username})
+        existing_user = users.find_one({"username": username})
+    except PyMongoError as e:
+        print(f"Database unavailable during user lookup: {e}")
+        raise HTTPException(status_code=503, detail="Database connection unavailable")
     except Exception as e:
         print(f"Database error during user lookup: {e}")
         raise HTTPException(status_code=500, detail="Internal Server Error")
@@ -115,7 +130,10 @@ def registerUser(user: User):
 
     # Save user to database
     try:
-        result = user_collection.insert_one(user_dict)
+        result = users.insert_one(user_dict)
+    except PyMongoError as e:
+        print(f"Database unavailable during user creation: {e}")
+        raise HTTPException(status_code=503, detail="Database connection unavailable")
     except Exception as e:
         print(f"Database error during user creation: {e}")
         raise HTTPException(status_code=500, detail="Internal Server Error")

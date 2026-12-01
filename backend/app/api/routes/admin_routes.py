@@ -1,5 +1,6 @@
 # type: ignore
 from fastapi import APIRouter, HTTPException, Request, BackgroundTasks
+from pymongo.errors import PyMongoError
 from app.utils.auth_utils import verify_admin_from_request
 from app.models.dataset import Dataset
 from app.models.admin_models import (
@@ -7,8 +8,12 @@ from app.models.admin_models import (
     DeleteDatasetRequest,
     UpdateDatasetRequest,
 )
-from app.database.collections import dataset_collection
-from app.database.collections import model_evaluation_collection
+from app.database.collections import (
+    dataset_collection,
+    model_evaluation_collection,
+    require_collection,
+    waste_records_collection,
+)
 from app.services.admin_dataset_service import (
     validate_and_process_image,
     parse_file_paths_json,
@@ -41,6 +46,7 @@ async def upload_dataset(request: Request, payload: BatchUploadRequest):
 
     try:
         verify_admin_from_request(request)
+        datasets = require_collection(dataset_collection)
 
         if not payload.datasetName or not payload.datasetName.strip():
             raise HTTPException(status_code=400, detail="Dataset name is required")
@@ -58,7 +64,7 @@ async def upload_dataset(request: Request, payload: BatchUploadRequest):
         )
 
         existing_dataset = list(
-            dataset_collection.find({"name": dataset_name})
+            datasets.find({"name": dataset_name})
             .sort("uploadDate", -1)
             .limit(1)
         )
@@ -122,7 +128,7 @@ async def upload_dataset(request: Request, payload: BatchUploadRequest):
                 uploadDate=datetime.now(),
                 lastUpdated=datetime.now(),
             )
-            dataset_collection.insert_one(uploadedDataset.model_dump())
+            datasets.insert_one(uploadedDataset.model_dump())
 
         response = {
             "status": (
@@ -143,6 +149,14 @@ async def upload_dataset(request: Request, payload: BatchUploadRequest):
 
     except HTTPException:
         raise
+    except PyMongoError as e:
+        for file_path in saved_file_paths:
+            try:
+                delete_cloudinary_image(file_path)
+            except Exception as cleanup_error:
+                print(f"Rollback cleanup failed for {file_path}: {cleanup_error}")
+        print(f"Database error uploading dataset: {e}")
+        raise HTTPException(status_code=503, detail="Database operation failed")
     except Exception as e:
         for file_path in saved_file_paths:
             try:
@@ -158,8 +172,9 @@ async def upload_dataset(request: Request, payload: BatchUploadRequest):
 async def update_dataset(request: Request, payload: UpdateDatasetRequest):
     try:
         verify_admin_from_request(request)
+        datasets = require_collection(dataset_collection)
         objectId = ObjectId(payload.dataset_id)
-        requestedDataset = dataset_collection.find_one({"_id": objectId})
+        requestedDataset = datasets.find_one({"_id": objectId})
         if not requestedDataset:
             raise HTTPException(status_code=404, detail="Dataset not found")
 
@@ -261,7 +276,7 @@ async def update_dataset(request: Request, payload: UpdateDatasetRequest):
 
         # If there are no new uploads and no deletions, we only update the name, description, or version if provided
         if update_fields:
-            dataset_collection.update_one({"_id": objectId}, {"$set": update_fields})
+            datasets.update_one({"_id": objectId}, {"$set": update_fields})
 
             response = {
                 "message": "Dataset updated successfully",
@@ -275,6 +290,9 @@ async def update_dataset(request: Request, payload: UpdateDatasetRequest):
 
     except HTTPException:
         raise
+    except PyMongoError as e:
+        print(f"Database error updating dataset: {e}")
+        raise HTTPException(status_code=503, detail="Database operation failed")
     except Exception as e:
         print(f"Error updating dataset: {e}")
         traceback.print_exc()
@@ -285,11 +303,15 @@ async def update_dataset(request: Request, payload: UpdateDatasetRequest):
 def get_datasets(request: Request):
     try:
         verify_admin_from_request(request)
+        datasets_col = require_collection(dataset_collection)
 
-        datasets = [sanitize_doc(ds) for ds in dataset_collection.find()]
+        datasets = [sanitize_doc(ds) for ds in datasets_col.find()]
         return {"message": "Datasets retrieved successfully", "datasets": datasets}
     except HTTPException:
         raise
+    except PyMongoError as e:
+        print(f"Database error retrieving datasets: {e}")
+        raise HTTPException(status_code=503, detail="Database operation failed")
     except Exception as e:
         print(f"Error retrieving datasets: {e}")
         raise HTTPException(status_code=500, detail="Internal Server Error")
@@ -297,13 +319,18 @@ def get_datasets(request: Request):
 
 @router.get("/admin/dataset/{dataset_id}")
 def get_dataset_details(request: Request, dataset_id: str):
+    verify_admin_from_request(request)
+    datasets = require_collection(dataset_collection)
     try:
-        verify_admin_from_request(request)
         object_id = ObjectId(dataset_id)
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=400, detail="Invalid dataset ID format")
 
-    dataset = dataset_collection.find_one({"_id": object_id})
+    try:
+        dataset = datasets.find_one({"_id": object_id})
+    except PyMongoError as e:
+        print(f"Database error retrieving dataset details: {e}")
+        raise HTTPException(status_code=503, detail="Database operation failed")
 
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
@@ -315,14 +342,18 @@ def get_dataset_details(request: Request, dataset_id: str):
 
 @router.delete("/admin/dataset/delete")
 def delete_dataset(request: Request, payload: DeleteDatasetRequest):
+    verify_admin_from_request(request)
+    datasets = require_collection(dataset_collection)
     try:
-        verify_admin_from_request(request)
         object_id = ObjectId(payload.dataset_id)
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=400, detail="Invalid dataset ID format")
 
-    # Retrieve the dataset before deleting it.
-    dataset = dataset_collection.find_one({"_id": object_id})
+    try:
+        dataset = datasets.find_one({"_id": object_id})
+    except PyMongoError as e:
+        print(f"Database error retrieving dataset for deletion: {e}")
+        raise HTTPException(status_code=503, detail="Database operation failed")
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
@@ -350,7 +381,11 @@ def delete_dataset(request: Request, payload: DeleteDatasetRequest):
         print(f"No file paths found in dataset")
 
     # Now delete the dataset from the database
-    result = dataset_collection.delete_one({"_id": object_id})
+    try:
+        result = datasets.delete_one({"_id": object_id})
+    except PyMongoError as e:
+        print(f"Database error deleting dataset: {e}")
+        raise HTTPException(status_code=503, detail="Database operation failed")
 
     return {
         "message": "Dataset deleted successfully",
@@ -364,6 +399,7 @@ def delete_dataset(request: Request, payload: DeleteDatasetRequest):
 @router.post("/admin/model/retrain")
 async def retrain_model(request: Request, background_tasks: BackgroundTasks):
     verify_admin_from_request(request)
+    require_collection(dataset_collection)
 
     if training_status["is_training"]:
         return {
@@ -391,6 +427,8 @@ def get_model_status(request: Request):
 async def evaluate_model_endpoint(request: Request, background_tasks: BackgroundTasks):
     # Trigger model evaluation on saved model
     verify_admin_from_request(request)
+    require_collection(dataset_collection)
+    require_collection(model_evaluation_collection)
 
     if evaluation_status["is_evaluating"]:
         return {
@@ -416,8 +454,9 @@ def get_evaluation_status(request: Request):  # Get the current evaluation progr
 def get_latest_evaluation(request: Request):
     try:
         verify_admin_from_request(request)
+        evaluations = require_collection(model_evaluation_collection)
 
-        latest_evaluation = model_evaluation_collection.find_one(
+        latest_evaluation = evaluations.find_one(
             sort=[("evaluationDate", -1)]
         )
 
@@ -430,6 +469,9 @@ def get_latest_evaluation(request: Request):
         return sanitize_doc(latest_evaluation)
     except HTTPException:
         raise
+    except PyMongoError as e:
+        print(f"Database error fetching evaluation results: {e}")
+        raise HTTPException(status_code=503, detail="Database operation failed")
     except Exception as e:
         print(f"Error fetching evaluation results: {e}")
         raise HTTPException(
@@ -445,17 +487,19 @@ def get_classification_history(request: Request):
     try:
         # Verify admin access
         verify_admin_from_request(request)
-
-        from app.database.collections import waste_records_collection
+        records = require_collection(waste_records_collection)
 
         classification_history = [
             sanitize_doc(entry)
-            for entry in waste_records_collection.find().sort("createdAt", -1)
+            for entry in records.find().sort("createdAt", -1)
         ]
 
         return {"status": "success", "history": classification_history}
     except HTTPException:
         raise
+    except PyMongoError as e:
+        print(f"Database error fetching classification history: {e}")
+        raise HTTPException(status_code=503, detail="Database operation failed")
     except Exception as e:
         print(f"Error fetching classification history: {e}")
         raise HTTPException(status_code=500, detail="Internal Server Error")
@@ -466,14 +510,7 @@ def delete_classification_entry_admin(entry_id: str, request: Request):
     try:
         # Verify admin access
         verify_admin_from_request(request)
-
-        from app.database.collections import waste_records_collection
-        from bson import ObjectId
-
-        if waste_records_collection is None:
-            raise HTTPException(
-                status_code=503, detail="Database connection unavailable"
-            )
+        records = require_collection(waste_records_collection)
 
         # Convert entry_id string to ObjectId for MongoDB query
         try:
@@ -484,7 +521,7 @@ def delete_classification_entry_admin(entry_id: str, request: Request):
 
         # Fetch the entry before deletion to get filePath for cleanup
         try:
-            entry = waste_records_collection.find_one({"_id": object_id})
+            entry = records.find_one({"_id": object_id})
         except Exception as e:
             print(f"Database error retrieving entry: {e}")
             raise HTTPException(
@@ -498,7 +535,7 @@ def delete_classification_entry_admin(entry_id: str, request: Request):
 
         # Delete the entry from the database (no user ownership check for admin)
         try:
-            result = waste_records_collection.delete_one({"_id": object_id})
+            result = records.delete_one({"_id": object_id})
         except Exception as e:
             print(f"Database error deleting entry: {e}")
             raise HTTPException(

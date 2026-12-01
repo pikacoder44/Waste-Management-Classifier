@@ -11,7 +11,7 @@ from sklearn.metrics import classification_report, confusion_matrix
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from app.database.collections import model_evaluation_collection
+from app.database.collections import model_evaluation_collection, require_collection
 from app.models.model_evaluation import ModelEvaluation
 from app.services.cloudinary_image_service import upload_image_bytes
 
@@ -249,7 +249,8 @@ def save_evaluation_to_database(evaluation_doc: Dict[str, Any]) -> str:
         db_doc = model_evaluation.model_dump()
 
         print("\tInserting into collection...")
-        result = model_evaluation_collection.insert_one(db_doc)
+        evaluations = require_collection(model_evaluation_collection)
+        result = evaluations.insert_one(db_doc)
 
         # Extract the ObjectId of the inserted document
         evaluation_id = str(result.inserted_id)

@@ -1,15 +1,20 @@
 import os
+from urllib.parse import urlparse
 from dotenv import load_dotenv
+
+load_dotenv()
+
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from app.core.config import log_missing_env_warnings
 from app.api.routes import auth_routes
 from app.api.routes import classification_routes
 from app.api.routes import admin_routes
 
-load_dotenv()
+log_missing_env_warnings()
 
 app = FastAPI(
     title="Waste Classifier API",
@@ -81,18 +86,55 @@ DEFAULT_ALLOWED_HOSTS = [
     "*.up.railway.app",
 ]
 
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "https://waste-management-classifier.vercel.app",
+]
+
+
+def _normalize_host_entry(raw_entry: str) -> str:
+    host = raw_entry.strip()
+    if not host or host == "*":
+        return ""
+    if host.startswith(("http://", "https://")):
+        parsed_host = urlparse(host).hostname or ""
+        return parsed_host.strip()
+    return host
+
 
 def _get_allowed_hosts() -> list[str]:
-    """Combine default hosts with comma-separated entries from ALLOWED_HOSTS."""
+    """Combine default hosts with ALLOWED_HOSTS and Render's external hostname."""
     hosts = list(DEFAULT_ALLOWED_HOSTS)
-    raw_hosts = os.getenv("ALLOWED_HOSTS", "")
-    for entry in raw_hosts.split(","):
-        host = entry.strip()
+    raw_entries = os.getenv("ALLOWED_HOSTS", "").split(",")
+    render_hostname = os.getenv("RENDER_EXTERNAL_HOSTNAME", "")
+    if render_hostname:
+        raw_entries.append(render_hostname)
+
+    for entry in raw_entries:
+        host = _normalize_host_entry(entry)
         if not host or host == "*":
             continue
         if host not in hosts:
             hosts.append(host)
     return hosts
+
+
+def _get_cors_origins() -> list[str]:
+    """Combine default CORS origins with FRONTEND_URL and CORS_ORIGINS."""
+    origins = list(DEFAULT_CORS_ORIGINS)
+    raw_entries = []
+    frontend_url = os.getenv("FRONTEND_URL", "")
+    if frontend_url:
+        raw_entries.extend(frontend_url.split(","))
+    raw_entries.extend(os.getenv("CORS_ORIGINS", "").split(","))
+
+    for entry in raw_entries:
+        origin = entry.strip().rstrip("/")
+        if not origin or origin == "*":
+            continue
+        if origin not in origins:
+            origins.append(origin)
+    return origins
 
 
 app.add_middleware(
@@ -102,10 +144,7 @@ app.add_middleware(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "https://waste-management-classifier.vercel.app",
-    ],
+    allow_origins=_get_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -115,6 +154,11 @@ app.add_middleware(
 @app.get("/")
 def root():
     return {"message": "Waste Classifier API is running"}
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
 
 
 app.include_router(auth_routes.router)

@@ -1,6 +1,7 @@
 from fastapi import HTTPException, Request
+from pymongo.errors import PyMongoError
 from app.api.routes.auth_routes import get_user_id_from_token
-from app.database.collections import user_collection
+from app.database.collections import require_collection, user_collection
 from bson import ObjectId
 
 
@@ -49,8 +50,12 @@ def verify_admin_from_request(request: Request) -> dict:
     if not user_id:
         raise HTTPException(status_code=401, detail="Invalid access token")
 
+    users = require_collection(user_collection)
     try:
-        user = user_collection.find_one({"_id": ObjectId(user_id)})
+        user = users.find_one({"_id": ObjectId(user_id)})
+    except PyMongoError as e:
+        print(f"Database unavailable fetching user: {e}")
+        raise HTTPException(status_code=503, detail="Database connection unavailable")
     except Exception as e:
         print(f"Database error fetching user: {e}")
         raise HTTPException(status_code=500, detail="Internal Server Error")

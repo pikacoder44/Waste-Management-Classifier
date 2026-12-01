@@ -1,10 +1,11 @@
 from fastapi import APIRouter, HTTPException, UploadFile, Request
+from pymongo.errors import PyMongoError
 from app.ai.model_loader import model
 from app.ai.preprocess import preprocess_image
 from app.ai.predict import predict_image
 from app.ai.imageProcessingService import ImageProcessingService
 from app.models.waste_records import WasteRecords
-from app.database.collections import waste_records_collection
+from app.database.collections import require_collection, waste_records_collection
 from app.utils.db_helpers import sanitize_doc
 from app.utils.auth_utils import verify_user_from_request
 from app.services.cloudinary_image_service import (
@@ -42,6 +43,7 @@ async def analyze_classification_result(file: UploadFile, request: Request):
 
         # Check if user is logged in and get their ID
         user_id = verify_user_from_request(request)
+        records = require_collection(waste_records_collection)
 
         # image quality check and enhancement
         processing_result = ImageProcessingService.process_and_validate(image_bytes)
@@ -95,7 +97,11 @@ async def analyze_classification_result(file: UploadFile, request: Request):
             disposalRecommendation=disposalRecommendation,
         )
         # Save the record to database
-        waste_records_collection.insert_one(waste_record.model_dump())
+        try:
+            records.insert_one(waste_record.model_dump())
+        except PyMongoError as e:
+            print(f"Database error saving classification record: {e}")
+            raise HTTPException(status_code=503, detail="Database operation failed")
 
         response = {
             "status": "success",
@@ -118,10 +124,11 @@ async def get_classification_history(request: Request):
     try:
         # Check if user is logged in and get their ID
         user_id = verify_user_from_request(request)
+        records = require_collection(waste_records_collection)
 
         # Get all past classifications for this user
         history = list(
-            waste_records_collection.find({"userId": user_id}).sort("createdAt", -1)
+            records.find({"userId": user_id}).sort("createdAt", -1)
         )
 
         # Clean up the data before sending to user
@@ -131,6 +138,9 @@ async def get_classification_history(request: Request):
 
     except HTTPException as e:
         raise e
+    except PyMongoError as e:
+        print(f"Database error fetching classification history: {e}")
+        raise HTTPException(status_code=503, detail="Database operation failed")
     except Exception as e:
         print(f"Error fetching classification history: {e}")
         raise HTTPException(status_code=500, detail="Internal Server Error")
@@ -139,12 +149,8 @@ async def get_classification_history(request: Request):
 @router.delete("/classification/history/{entry_id}")
 async def delete_classification_entry(entry_id: str, request: Request):
     try:
-        if waste_records_collection is None:
-            raise HTTPException(
-                status_code=503, detail="Database connection unavailable"
-            )
-
         user_id = verify_user_from_request(request)
+        records = require_collection(waste_records_collection)
 
         # Validate and convert entry_id(string) to ObjectId
         try:
@@ -155,7 +161,7 @@ async def delete_classification_entry(entry_id: str, request: Request):
 
         # Retrieve and delete entry from database
         try:
-            entry = waste_records_collection.find_one(
+            entry = records.find_one(
                 {"_id": object_id, "userId": user_id}
             )
             if entry is None:
@@ -163,7 +169,7 @@ async def delete_classification_entry(entry_id: str, request: Request):
                     status_code=404, detail="Classification entry not found"
                 )
 
-            result = waste_records_collection.delete_one(
+            result = records.delete_one(
                 {"_id": object_id, "userId": user_id}
             )
             if result.deleted_count == 0:

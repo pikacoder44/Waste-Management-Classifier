@@ -3,7 +3,7 @@ import os
 import shutil
 from datetime import datetime
 
-from app.database.collections import dataset_collection
+from app.database.collections import dataset_collection, require_collection
 from tensorflow import keras
 from tensorflow.keras import layers, models
 from tensorflow.keras.applications import MobileNetV2
@@ -198,7 +198,8 @@ def run_evaluation_logic():
         TRAIN_SPLIT = 0.7
 
          # Fetch the latest dataset ID from the database
-        latest_dataset = dataset_collection.find_one(sort=[("uploadDate", -1)])
+        datasets = require_collection(dataset_collection)
+        latest_dataset = datasets.find_one(sort=[("uploadDate", -1)])
         dataset_id = latest_dataset["_id"] if latest_dataset else None
 
         model_path = os.path.join("model", "waste_classifier_model.keras")
@@ -254,7 +255,7 @@ def run_evaluation_logic():
 
         if os.path.exists(eval_dataset_path):
             shutil.rmtree(eval_dataset_path)
-            
+
         # Updating status
         evaluation_status["status"] = "completed"
         evaluation_status["message"] = "Evaluation completed successfully!"
