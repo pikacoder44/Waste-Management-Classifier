@@ -113,6 +113,16 @@ class TestDeploymentReadiness(unittest.TestCase):
         self.assertNotIn("MONGO_URL", raw_body.decode("utf-8"))
         self.assertNotIn("SECRET_KEY", raw_body.decode("utf-8"))
 
+    def test_health_head_returns_200_with_empty_body(self):
+        status, _, raw_body = call_asgi(
+            self.app,
+            "HEAD",
+            "/health",
+            headers=[(b"host", b"auto-render.onrender.com")],
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(raw_body, b"")
+
     def test_root_endpoint_preserved(self):
         status, _, raw_body = call_asgi(
             self.app,
